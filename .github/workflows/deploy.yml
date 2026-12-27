@@ -1,0 +1,68 @@
+
+name: Azure Node.js CI/CD
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run tests
+        run: npm test
+
+      - name: Login to Azure using OIDC
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Login to Azure Container Registry
+        run: az acr login --name nodejs
+
+      - name: Build Docker image
+        run: |
+          docker build -t nodejs.azurecr.io/azure-nodejs-app:${{ github.sha }} .
+          docker tag nodejs.azurecr.io/azure-nodejs-app:${{ github.sha }} nodejs.azurecr.io/azure-nodejs-app:latest
+
+      - name: Push Docker image to ACR
+        run: |
+          docker push nodejs.azurecr.io/azure-nodejs-app:${{ github.sha }}
+          docker push nodejs.azurecr.io/azure-nodejs-app:latest
+
+      - name: Deploy application on Azure VM
+        run: |
+          az vm run-command invoke \
+            --resource-group azure-nodejs \
+            --name nodejs-vm \
+            --command-id RunShellScript \
+            --scripts "
+              set -e
+              az login --identity
+              az acr login --name nodejs
+              docker pull nodejs.azurecr.io/azure-nodejs-app:${{ github.sha }}
+              docker stop azure-nodejs-container || true
+              docker rm azure-nodejs-container || true
+              docker run -d --name azure-nodejs-container -p 3000:3000 --restart unless-stopped nodejs.azurecr.io/azure-nodejs-app:${{ github.sha }}
+            "
